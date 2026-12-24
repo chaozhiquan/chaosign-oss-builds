@@ -1,0 +1,70 @@
+name: build-readest
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: readest/readest
+          ref: v0.12.26
+          path: src
+          submodules: recursive
+      - name: Select latest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer" || true
+          xcodebuild -version; swift --version || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --version; cargo --version
+      - name: pnpm install
+        working-directory: src
+        env:
+          CI: "true"
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.1.1 --activate
+          pnpm --version
+          pnpm install --frozen-lockfile 2>&1 | tail -50
+      - name: Tauri iOS build unsigned
+        working-directory: src/apps/readest-app
+        env:
+          CI: "true"
+        run: |
+          set -o pipefail
+          pnpm tauri ios build --help 2>&1 | head -60 || true
+          pnpm tauri ios build --no-sign --config '{"build":{"beforeBuildCommand":"pnpm build"}}' 2>&1 | tee $GITHUB_WORKSPACE/build.log | tail -100
+      - name: Package IPA
+        if: success()
+        run: |
+          find src/apps/readest-app/src-tauri/gen/apple -name '*.ipa' -o -name '*.app' | head -20
+          IPA=$(find src/apps/readest-app/src-tauri/gen/apple -name '*.ipa' | head -1)
+          if [ -n "$IPA" ]; then
+            mkdir -p out && cp "$IPA" out/Readest-0.12.26-unsigned.ipa
+            # inject license/source into the app inside the ipa
+            TMP=$(mktemp -d); unzip -q out/Readest-0.12.26-unsigned.ipa -d "$TMP"
+            APP=$(find "$TMP/Payload" -maxdepth 1 -name '*.app' | head -1)
+            bash scripts/package_ipa.sh "$APP" out/Readest-0.12.26-unsigned.ipa src/LICENSE \
+              "https://github.com/readest/readest/tree/v0.12.26" "AGPL-3.0"
+          else
+            APP=$(find src/apps/readest-app/src-tauri/gen/apple -name 'Readest.app' | head -1)
+            bash scripts/package_ipa.sh "$APP" out/Readest-0.12.26-unsigned.ipa src/LICENSE \
+              "https://github.com/readest/readest/tree/v0.12.26" "AGPL-3.0"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: readest-ipa
+          path: |
+            out/*.ipa
+            build.log
+          if-no-files-found: warn

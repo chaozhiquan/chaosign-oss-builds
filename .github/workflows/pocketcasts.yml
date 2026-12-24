@@ -1,0 +1,46 @@
+name: build-pocketcasts
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Automattic/pocket-casts-ios
+          ref: 8.26.3
+          path: src
+      - name: Select latest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer" || true
+          xcodebuild -version; swift --version || true
+      - name: External contributor setup
+        working-directory: src
+        run: make external_contributor
+      - name: Build unsigned
+        working-directory: src
+        run: |
+          set -o pipefail
+          xcodebuild -project podcasts.xcodeproj -scheme pocketcasts \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath ../DerivedData -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' DEVELOPMENT_TEAM='' build 2>&1 | tee ../build.log | tail -100
+      - name: Package IPA
+        if: success()
+        run: |
+          APP=$(find DerivedData/Build/Products -maxdepth 2 -name '*.app' -path '*iphoneos*' | head -1)
+          echo "APP=$APP"; ls "$APP" | head
+          bash scripts/package_ipa.sh "$APP" out/PocketCasts-8.26.3-unsigned.ipa src/LICENSE.md \
+            "https://github.com/Automattic/pocket-casts-ios/tree/8.26.3" "MPL-2.0"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pocketcasts-ipa
+          path: |
+            out/*.ipa
+            build.log
+          if-no-files-found: warn

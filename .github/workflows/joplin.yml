@@ -1,0 +1,64 @@
+name: build-joplin
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: laurent22/joplin
+          ref: v3.7.27
+          path: src
+      - name: Select latest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer" || true
+          xcodebuild -version; swift --version || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Yarn install
+        working-directory: src
+        run: |
+          corepack enable
+          yarn --version
+          yarn install --immutable 2>&1 | tail -50
+      - name: Build app-mobile assets
+        working-directory: src
+        run: yarn workspace @joplin/app-mobile build 2>&1 | tail -50
+      - name: Pod install
+        working-directory: src/packages/app-mobile/ios
+        run: |
+          echo "export NODE_BINARY=$(which node)" > .xcode.env.local
+          pod install 2>&1 | tail -50
+      - name: Build unsigned
+        working-directory: src/packages/app-mobile/ios
+        env:
+          NODE_BINARY: /usr/local/bin/node
+        run: |
+          export NODE_BINARY=$(which node)
+          set -o pipefail
+          xcodebuild -workspace Joplin.xcworkspace -scheme Joplin \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath $GITHUB_WORKSPACE/DerivedData -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' DEVELOPMENT_TEAM='' build 2>&1 | tee $GITHUB_WORKSPACE/build.log | tail -100
+      - name: Package IPA
+        if: success()
+        run: |
+          APP=$(find DerivedData/Build/Products -maxdepth 2 -name 'Joplin.app' -path '*iphoneos*' | head -1)
+          echo "APP=$APP"
+          LIC=$(ls src/LICENSE* 2>/dev/null | head -1); echo "LIC=$LIC"
+          bash scripts/package_ipa.sh "$APP" out/Joplin-3.7.27-unsigned.ipa "$LIC" \
+            "https://github.com/laurent22/joplin/tree/v3.7.27" "AGPL-3.0-or-later"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joplin-ipa
+          path: |
+            out/*.ipa
+            build.log
+          if-no-files-found: warn
