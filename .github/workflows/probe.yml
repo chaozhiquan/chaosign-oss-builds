@@ -12,7 +12,7 @@ jobs:
       - name: Select latest Xcode
         run: |
           ls /Applications | grep -i xcode || true
-          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          LATEST=/Applications/Xcode_27.2.app; [ -d "$LATEST" ] || LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
           echo "Using $LATEST"
           sudo xcode-select -s "$LATEST/Contents/Developer" || true
           xcodebuild -version; swift --version || true
